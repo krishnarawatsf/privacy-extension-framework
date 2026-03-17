@@ -132,12 +132,14 @@ Per-site outputs are also saved under `automation/reports/`.
 **Problem:** Websites use localStorage and sessionStorage to track users across page reloads and tab reopenings.
 
 **Solution:** PVF intercepts all storage operations and prefixes keys with a unique session ID:
+
 - Original key: `user_preferences`
 - Virtualized key: `SESSION_ABC123_user_preferences`
 - Each session sees its own isolated storage space
 - Sites continue to function normally; they just never see data from other sessions
 
 **Implementation:**
+
 - Override `localStorage.setItem()`, `getItem()`, `removeItem()` in page context (inject.js)
 - All storage operations are transparently scoped to current session
 
@@ -161,6 +163,7 @@ new Date().getTimezoneOffset() = -330  // Fixed per session
 **Linkability:** Across sessions, these values change completely (unless manually set to same), breaking linkability.
 
 **Implementation:**
+
 - Override in page context using `Object.defineProperty()` on navigator/screen/Date objects
 - Values are generated deterministically from fingerprint profile (no random noise)
 - Each new session gets a new fingerprint profile, breaking cross-session links
@@ -171,7 +174,8 @@ new Date().getTimezoneOffset() = -330  // Fixed per session
 
 **Problem:** Canvas rendering and WebGL queries return consistent outputs that fingerprinters use to identify users.
 
-**Solution:** 
+**Solution:**
+
 - **Canvas:** Left untouched for native browser performance (no synthetic noise)
 - **WebGL:** Override `getParameter()` to return fake vendor/renderer strings
 
@@ -197,6 +201,7 @@ ctx.getParameter(UNMASKED_RENDERER_WEBGL) // Returns: 'ANGLE (Apple, Apple GPU, 
 | STRICT | All sensitive headers |
 
 **Implementation:**
+
 - `background.js` listener on `chrome.webRequest.onBeforeSendHeaders`
 - Domain-aware: adapts blocked header list per effective mode
 
@@ -209,20 +214,25 @@ ctx.getParameter(UNMASKED_RENDERER_WEBGL) // Returns: 'ANGLE (Apple, Apple GPU, 
 **Solution:** Intelligent cookie filtering with mode-aware and site-aware logic:
 
 **Essential cookies** (always kept):
+
 - `session`, `auth`, `token`, `csrf`, `login`, `cart`
 
 **Tracking cookies** (usually rejected):
+
 - `_ga`, `_gid`, `_fbp`, `_clck`, `analytics`, `visitor`
 
 **Important cookies** (kept on major sites):
+
 - Preference, locale, consent, consent-related cookies
 
 **Behavior:**
+
 - **Major sites** (YouTube, Google, Facebook, etc.): High compatibility — only remove clear trackers
 - **Unknown sites** (BALANCED mode): Remove all tracking cookies
 - **Unknown sites** (STRICT mode): Remove all cookies except essential
 
 **Implementation:**
+
 - `background.js` listener on `chrome.cookies.onChanged`
 - Per-domain filtering based on `getPolicyForHost()` function
 - Automatic removal via `chrome.cookies.remove()`
@@ -234,6 +244,7 @@ ctx.getParameter(UNMASKED_RENDERER_WEBGL) // Returns: 'ANGLE (Apple, Apple GPU, 
 ### Overview
 
 PVF uses a **closed-loop control system** that:
+
 1. Measures cross-session fingerprint similarity (linkability score)
 2. Selects protection depth based on that score
 3. Applies appropriate sanitization across request and page layers
@@ -258,9 +269,9 @@ Where $w_i$ are component weights and $\text{sim}$ is similarity (0.0 to 1.0):
 | Feature | Weight | Similarity Function |
 | --- | --- | --- |
 | platform | 0.16 | exact match → 1; else → 0 |
-| hardwareConcurrency | 0.12 | 1 − (|a − b| / 8) |
+| hardwareConcurrency | 0.12 | 1 - (\\|a - b\\| / 8) |
 | languages | 0.12 | array overlap ratio |
-| timezoneOffset | 0.10 | 1 − (|a − b| / 720) |
+| timezoneOffset | 0.10 | 1 - (\\|a - b\\| / 720) |
 | screen size | 0.16 | exact match → 1; else → 0 |
 | webglVendor | 0.16 | exact match → 1; else → 0 |
 | webglRenderer | 0.18 | exact match → 1; else → 0 |
@@ -285,6 +296,7 @@ Where $w_i$ are component weights and $\text{sim}$ is similarity (0.0 to 1.0):
 | **STRICT** | Maximum privacy | All sensitive headers | Remove all non-essential | Aggressive spoofing |
 
 **Per-Site Overrides:**
+
 ```javascript
 if (domain === 'youtube.com') {
   effectiveMode = SAFE;  // Best compatibility
@@ -299,16 +311,18 @@ if (domain === 'youtube.com') {
 
 When PVF detects site breakage, it automatically downgrades protection:
 
-**Trigger 1: Repeated JavaScript Errors**
-```
+#### Trigger 1: Repeated JavaScript Errors
+
+```plaintext
 if (pageErrorCount >= 2) {
   applySiteFallback(hostname, 'page-error');
   // STRICT → BALANCED → SAFE
 }
 ```
 
-**Trigger 2: Login Failure Pattern**
-```
+#### Trigger 2: Login Failure Pattern
+
+```plaintext
 if (passwordFormSubmitted && samePageAfter2500ms && hasErrorHint) {
   applySiteFallback(hostname, 'login-failure');
   // Immediate downgrade
@@ -322,6 +336,7 @@ if (passwordFormSubmitted && samePageAfter2500ms && hasErrorHint) {
 ### Step 4: Session Isolation in Automation
 
 **Per-Session Profile Isolation:**
+
 ```bash
 for session in 1..N:
   profileDir = /tmp/pvf-session-{N}-{RANDOM}
@@ -333,7 +348,8 @@ for session in 1..N:
 ```
 
 **Canvas Linkability Check:**
-```
+
+```plaintext
 baselineHash = SHA256(canvas.toDataURL())
 session1Hash = SHA256(canvas.toDataURL())
 session2Hash = SHA256(canvas.toDataURL())
@@ -351,7 +367,8 @@ else:
 **Session-to-Session Linkability Trend:**
 
 For each pair of consecutive sessions, compute linkability:
-```
+
+```plaintext
 trend[i] = calculateLinkabilityScore(
   current=sessionData[i],
   previous=sessionData[i-1],
@@ -360,6 +377,7 @@ trend[i] = calculateLinkabilityScore(
 ```
 
 **Metrics:**
+
 - Average trend score
 - Min/max trend scores
 - Consistency across runs
