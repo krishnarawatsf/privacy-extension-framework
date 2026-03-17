@@ -1,0 +1,13 @@
+# Node dependencies
+node_modules/
+automation/node_modules/
+proxy/node_modules/
+
+# Runtime outputs
+automation/reports/
+automation/pvf-report.json
+automation/pvf-trends.json
+
+# OS/editor
+.DS_Store
+.vscode/

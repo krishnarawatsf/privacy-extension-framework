@@ -1,0 +1,15 @@
+{
+  "name": "pvf-proxy",
+  "version": "1.0.0",
+  "description": "Privacy Virtualization Framework - Network Proxy",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "start:uidai": "TARGET_SITE=https://uidai.gov.in node server.js",
+    "start:india": "TARGET_SITE=https://india.gov.in node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "http-proxy-middleware": "^2.0.6"
+  }
+}

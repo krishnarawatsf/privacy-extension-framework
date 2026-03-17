@@ -1,0 +1,17 @@
+{
+  "name": "pvf-automation",
+  "version": "1.0.0",
+  "description": "PVF Evaluation & Automation Scripts",
+  "main": "test.js",
+  "scripts": {
+    "test": "node test.js",
+    "test:all": "node run-all.js",
+    "test:all:fast": "SESSIONS=3 node run-all.js",
+    "test:uidai": "TEST_URL=https://uidai.gov.in node test.js",
+    "test:india": "TEST_URL=https://india.gov.in node test.js",
+    "test:amiunique": "TEST_URL=https://amiunique.org/fingerprint node test.js"
+  },
+  "dependencies": {
+    "puppeteer": "^24.39.1"
+  }
+}
