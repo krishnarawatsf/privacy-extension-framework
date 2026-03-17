@@ -125,61 +125,250 @@ Per-site outputs are also saved under `automation/reports/`.
 
 ---
 
-## Runtime Mode and Linkability
+## Core Techniques
 
-PVF now runs in a stable, compatibility-first configuration:
+### 1. Session-Based Storage Virtualization
 
-- Session mode defaults to `BALANCED`
-- No randomized canvas/audio noise is applied
-- Linkability score is reported as a stable non-random value in extension state
+**Problem:** Websites use localStorage and sessionStorage to track users across page reloads and tab reopenings.
 
-### 1) Fingerprint Vector
+**Solution:** PVF intercepts all storage operations and prefixes keys with a unique session ID:
+- Original key: `user_preferences`
+- Virtualized key: `SESSION_ABC123_user_preferences`
+- Each session sees its own isolated storage space
+- Sites continue to function normally; they just never see data from other sessions
 
-For each session, PVF builds a feature vector:
+**Implementation:**
+- Override `localStorage.setItem()`, `getItem()`, `removeItem()` in page context (inject.js)
+- All storage operations are transparently scoped to current session
 
-`V = [platform, hardwareConcurrency, languages, timezoneOffset, screen, webglVendor, webglRenderer]`
+---
 
-### 2) Linkability Score
+### 2. Fingerprint Spoofing (Navigator API Overrides)
 
-PVF compares current and previous session vectors using weighted similarity.
+**Problem:** Websites read navigator properties (platform, CPU cores, language, timezone, screen size, WebGL) to build stable user fingerprints.
+
+**Solution:** PVF overrides these APIs per-session with fixed synthetic values:
+
+```javascript
+navigator.platform = 'MacIntel'        // Fixed per session
+navigator.hardwareConcurrency = 8      // Fixed per session
+navigator.languages = ['en-US', 'en']  // Fixed per session
+screen.width = 1440                    // Fixed per session
+screen.height = 900                    // Fixed per session
+new Date().getTimezoneOffset() = -330  // Fixed per session
+```
+
+**Linkability:** Across sessions, these values change completely (unless manually set to same), breaking linkability.
+
+**Implementation:**
+- Override in page context using `Object.defineProperty()` on navigator/screen/Date objects
+- Values are generated deterministically from fingerprint profile (no random noise)
+- Each new session gets a new fingerprint profile, breaking cross-session links
+
+---
+
+### 3. Canvas & WebGL Protection
+
+**Problem:** Canvas rendering and WebGL queries return consistent outputs that fingerprinters use to identify users.
+
+**Solution:** 
+- **Canvas:** Left untouched for native browser performance (no synthetic noise)
+- **WebGL:** Override `getParameter()` to return fake vendor/renderer strings
+
+```javascript
+ctx.getParameter(UNMASKED_VENDOR_WEBGL)   // Returns: 'Google Inc. (Apple)'
+ctx.getParameter(UNMASKED_RENDERER_WEBGL) // Returns: 'ANGLE (Apple, Apple GPU, OpenGL)'
+```
+
+**Linkability:** WebGL queries return session-specific fake values, breaking linkability.
+
+---
+
+### 4. Request Header Sanitization
+
+**Problem:** HTTP headers (Referer, X-Client-Data, X-Requested-With) leak browsing context and client info to servers.
+
+**Solution:** PVF blocks sensitive headers per mode:
+
+| Mode | Blocked Headers |
+| --- | --- |
+| SAFE | `X-Client-Data` only |
+| BALANCED | `Referer`, `X-Client-Data`, `X-Requested-With` |
+| STRICT | All sensitive headers |
+
+**Implementation:**
+- `background.js` listener on `chrome.webRequest.onBeforeSendHeaders`
+- Domain-aware: adapts blocked header list per effective mode
+
+---
+
+### 5. Cookie Policy Engine
+
+**Problem:** Persistent cookies are the primary tracking mechanism across sessions.
+
+**Solution:** Intelligent cookie filtering with mode-aware and site-aware logic:
+
+**Essential cookies** (always kept):
+- `session`, `auth`, `token`, `csrf`, `login`, `cart`
+
+**Tracking cookies** (usually rejected):
+- `_ga`, `_gid`, `_fbp`, `_clck`, `analytics`, `visitor`
+
+**Important cookies** (kept on major sites):
+- Preference, locale, consent, consent-related cookies
+
+**Behavior:**
+- **Major sites** (YouTube, Google, Facebook, etc.): High compatibility — only remove clear trackers
+- **Unknown sites** (BALANCED mode): Remove all tracking cookies
+- **Unknown sites** (STRICT mode): Remove all cookies except essential
+
+**Implementation:**
+- `background.js` listener on `chrome.cookies.onChanged`
+- Per-domain filtering based on `getPolicyForHost()` function
+- Automatic removal via `chrome.cookies.remove()`
+
+---
+
+## The Adaptive Algorithm
+
+### Overview
+
+PVF uses a **closed-loop control system** that:
+1. Measures cross-session fingerprint similarity (linkability score)
+2. Selects protection depth based on that score
+3. Applies appropriate sanitization across request and page layers
+4. Auto-downgrades on site breakage to maintain usability
+
+---
+
+### Step 1: Fingerprint Similarity Measurement
+
+**Fingerprint Vector** — For each session, PVF builds a feature vector:
+
+$$V = [\text{platform}, \text{hardwareConcurrency}, \text{languages}, \text{timezoneOffset}, \text{screen}, \text{webglVendor}, \text{webglRenderer}]$$
+
+**Linkability Score** — Compare current vs. previous session vectors:
 
 $$
-S = \sum_{i=1}^{n} w_i \cdot sim(v_i^{current}, v_i^{previous})
+\text{LinkabilityScore} = 100 \times \sum_{i} w_i \cdot \text{sim}(v_i^{\text{current}}, v_i^{\text{previous}})
 $$
 
-$$
-LinkabilityScore = 100 \times S
-$$
+Where $w_i$ are component weights and $\text{sim}$ is similarity (0.0 to 1.0):
 
-- Score range: `0..100`
-- Higher score = more similar = more linkable
-- Lower score = less linkable
+| Feature | Weight | Similarity Function |
+| --- | --- | --- |
+| platform | 0.16 | exact match → 1; else → 0 |
+| hardwareConcurrency | 0.12 | 1 − (|a − b| / 8) |
+| languages | 0.12 | array overlap ratio |
+| timezoneOffset | 0.10 | 1 − (|a − b| / 720) |
+| screen size | 0.16 | exact match → 1; else → 0 |
+| webglVendor | 0.16 | exact match → 1; else → 0 |
+| webglRenderer | 0.18 | exact match → 1; else → 0 |
 
-### 3) Mode Selection
+**Output:** Score in range [0, 100]
+- **Score = 0:** Completely different (unlinkable)
+- **Score = 50:** Moderately similar
+- **Score = 100:** Identical (highly linkable)
 
-Mode selection is currently compatibility-focused and fixed to `BALANCED` at session creation.
+---
 
-This keeps behavior predictable for real-world sites while still applying cookie/header/storage protections.
+### Step 2: Mode Selection
 
-1. Measure linkability
-2. Decide mode by threshold rules
-3. Apply protection depth in request + fingerprint layers
+**Current Configuration:** PVF defaults to `BALANCED` mode at session creation for stability.
 
-### New: Per-Site Adaptive Mode
+**Three Protection Modes:**
 
-- PVF now computes an effective mode per domain.
-- You can keep one global default mode and override mode for a specific hostname.
-- Request sanitization and fingerprint spoof depth now use the domain's effective mode.
+| Mode | Use Case | Header Blocking | Cookie Policy | Navigator Spoof |
+| --- | --- | --- | --- | --- |
+| **SAFE** | Maximum compatibility | X-Client-Data only | Keep important cookies | Minimal overrides |
+| **BALANCED** | Default | Referer, X-Client-Data, X-Requested-With | Remove tracking cookies | Full spoofing |
+| **STRICT** | Maximum privacy | All sensitive headers | Remove all non-essential | Aggressive spoofing |
 
-### New: Auto Fallback on Breakage Signals
+**Per-Site Overrides:**
+```javascript
+if (domain === 'youtube.com') {
+  effectiveMode = SAFE;  // Best compatibility
+} else if (domain === 'tracking-heavy-site.com') {
+  effectiveMode = STRICT; // Maximum privacy
+}
+```
 
-- When repeated page runtime errors are detected, PVF auto-downgrades only that site using this order: STRICT -> BALANCED -> SAFE.
-- When login failure patterns are detected, PVF immediately downgrades only that site.
-- This improves compatibility without disabling protection globally.
+---
 
-### New: Multi-Session Trend Output
+### Step 3: Auto-Fallback on Breakage Signals
 
-Automation now supports configurable session count:
+When PVF detects site breakage, it automatically downgrades protection:
+
+**Trigger 1: Repeated JavaScript Errors**
+```
+if (pageErrorCount >= 2) {
+  applySiteFallback(hostname, 'page-error');
+  // STRICT → BALANCED → SAFE
+}
+```
+
+**Trigger 2: Login Failure Pattern**
+```
+if (passwordFormSubmitted && samePageAfter2500ms && hasErrorHint) {
+  applySiteFallback(hostname, 'login-failure');
+  // Immediate downgrade
+}
+```
+
+**Result:** Only that domain is downgraded; global mode remains unchanged.
+
+---
+
+### Step 4: Session Isolation in Automation
+
+**Per-Session Profile Isolation:**
+```bash
+for session in 1..N:
+  profileDir = /tmp/pvf-session-{N}-{RANDOM}
+  launch Chrome with --user-data-dir=profileDir
+  enable extension
+  collect cookies + canvas hash
+  close Chrome
+  delete profileDir
+```
+
+**Canvas Linkability Check:**
+```
+baselineHash = SHA256(canvas.toDataURL())
+session1Hash = SHA256(canvas.toDataURL())
+session2Hash = SHA256(canvas.toDataURL())
+
+if session1Hash === session2Hash === baselineHash:
+  verdict = FAIL (linkable)
+else:
+  verdict = PASS (not linkable)
+```
+
+---
+
+### Step 5: Trend Analysis
+
+**Session-to-Session Linkability Trend:**
+
+For each pair of consecutive sessions, compute linkability:
+```
+trend[i] = calculateLinkabilityScore(
+  current=sessionData[i],
+  previous=sessionData[i-1],
+  canvasEqual=hash[i] === hash[i-1]
+)
+```
+
+**Metrics:**
+- Average trend score
+- Min/max trend scores
+- Consistency across runs
+
+---
+
+## Automation & Multi-Session Trend Output
+
+PVF automation supports configurable session count for evaluating linkability trends:
 
 ```bash
 SESSIONS=8 TEST_URL=https://amiunique.org/fingerprint node test.js /path/to/pvf-extension
@@ -187,13 +376,13 @@ SESSIONS=8 TEST_URL=https://amiunique.org/fingerprint node test.js /path/to/pvf-
 
 Generated files:
 
-- `pvf-report.json` (full run + analysis)
+- `pvf-report.json` (full run + analysis with baseline + all sessions)
 - `pvf-trends.json` (session-to-session linkability score trend)
 
 Validation details included in reports:
 
 - `canvasFingerprintPrefix` (quick visual sanity check)
-- `canvasFingerprintHash` (authoritative value used for linkability decisions)
+- `canvasFingerprintHash` (authoritative SHA-256 value used for linkability decisions)
 
 ---
 
